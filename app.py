@@ -259,6 +259,37 @@ def init_state() -> None:
         st.session_state.log = []
 
 
+def shared_log_url() -> str:
+    return get_secret("GOOGLE_SHEET_WEBAPP_URL").strip()
+
+
+def add_log_entry(entry: dict) -> None:
+    st.session_state.log.insert(0, entry)
+    url = shared_log_url()
+    if not url:
+        return
+    try:
+        requests.post(url, json=entry, timeout=15)
+    except Exception:
+        st.warning("Saved on this device, but the shared log could not be reached.")
+
+
+def get_shared_log() -> list[dict]:
+    url = shared_log_url()
+    if not url:
+        return []
+    try:
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, list):
+            return data
+        return data.get("entries", [])
+    except Exception:
+        st.warning("Could not load the shared log right now.")
+        return []
+
+
 def header() -> None:
     st.markdown(
         """
@@ -413,8 +444,7 @@ def render_result(product_name: str, product: dict, parsed: dict, city: str, ima
     else:
         st.success("No visible defects returned by the inspection.")
 
-    st.session_state.log.insert(
-        0,
+    add_log_entry(
         {
             "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "type": "Visual",
@@ -423,7 +453,7 @@ def render_result(product_name: str, product: dict, parsed: dict, city: str, ima
             "score": weighted,
             "status": label,
             "summary": parsed.get("summary", ""),
-        },
+        }
     )
 
 
@@ -463,8 +493,7 @@ def weight_check() -> None:
         deviation = ((actual - target) / target) * 100
         ok = abs(deviation) <= tolerance
         st.metric("Deviation", f"{deviation:+.1f}%", "Within tolerance" if ok else "Outside tolerance")
-        st.session_state.log.insert(
-            0,
+        add_log_entry(
             {
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "type": "Weight",
@@ -473,16 +502,23 @@ def weight_check() -> None:
                 "score": "",
                 "status": "PASS" if ok else "FAIL",
                 "summary": f"Target {target:g}g, measured {actual:g}g, tolerance +/-{tolerance:g}%.",
-            },
+            }
         )
 
 
 def inspection_log() -> None:
     st.subheader("Inspection log")
-    if not st.session_state.log:
+    shared_entries = get_shared_log()
+    entries = shared_entries if shared_entries else st.session_state.log
+    if shared_entries:
+        st.caption("Showing shared log from all connected devices.")
+    else:
+        st.caption("Showing this device's current session log.")
+
+    if not entries:
         st.info("No entries yet in this browser session.")
         return
-    data = pd.DataFrame(st.session_state.log)
+    data = pd.DataFrame(entries)
     st.dataframe(data, use_container_width=True, hide_index=True)
     st.download_button(
         "Download log CSV",
