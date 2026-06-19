@@ -179,7 +179,7 @@ PRODUCTS = {
 }
 
 CITIES = ["Mumbai", "Kolkata", "Hyderabad"]
-ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+GEMINI_URL_TEMPLATE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
 st.set_page_config(
@@ -203,11 +203,11 @@ st.markdown(
           linear-gradient(180deg,#FDEFF4 0%, #FBD9E6 100%);
         color: var(--ink);
       }
-      .block-container {max-width: 720px; padding: 1.3rem 1rem 3rem;}
+      .block-container {max-width: 720px; padding: 4.2rem 1rem 3rem;}
       h1, h2, h3 {font-family: 'Playfair Display', serif; color: var(--deep);}
       div, p, label, span, button {font-family: 'Poppins', sans-serif;}
-      .brand-row {display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:8px;}
-      .brand {font-family:'Pinyon Script', cursive; font-size:54px; color:var(--pink); line-height:.9;}
+      .brand-row {display:flex; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:10px;}
+      .brand {font-family:'Pinyon Script', cursive; font-size:54px; color:var(--pink); line-height:1.15; padding-top:6px;}
       .eyebrow {font-size:11px; letter-spacing:.16em; color:var(--maroon); font-weight:700; text-transform:uppercase; text-align:right;}
       .tagline {font-size:13px; color:#9C5C73; font-style:italic; margin-top:-10px; margin-bottom:18px;}
       .metric-card {
@@ -239,7 +239,7 @@ st.markdown(
       @media (max-width: 520px) {
         .brand {font-size:44px;}
         .eyebrow {font-size:9px;}
-        .block-container {padding-left:.75rem; padding-right:.75rem;}
+        .block-container {padding:3.6rem .75rem 3rem;}
       }
     </style>
     """,
@@ -323,38 +323,30 @@ Respond with ONLY raw JSON, no markdown fences and no extra text, in exactly thi
 The parameters array must contain exactly these {len(product["parameters"])} items, in this order, using these exact names: {names}."""
 
 
-def call_anthropic(image_b64: str, prompt: str) -> dict:
-    api_key = get_secret("ANTHROPIC_API_KEY")
+def call_gemini(image_b64: str, prompt: str) -> dict:
+    api_key = get_secret("GEMINI_API_KEY")
     if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is missing. Add it in Streamlit Secrets before using visual inspection.")
+        raise RuntimeError("GEMINI_API_KEY is missing. Add it in Streamlit Secrets before using visual inspection.")
 
-    model = get_secret("ANTHROPIC_MODEL", "claude-sonnet-4-5")
+    model = get_secret("GEMINI_MODEL", "gemini-3.1-flash-lite")
     response = requests.post(
-        ANTHROPIC_URL,
-        headers={
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
+        GEMINI_URL_TEMPLATE.format(model=model),
+        params={"key": api_key},
+        headers={"content-type": "application/json"},
         json={
-            "model": model,
-            "max_tokens": 1500,
-            "messages": [
+            "contents": [
                 {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": image_b64,
-                            },
-                        },
-                        {"type": "text", "text": prompt},
-                    ],
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": image_b64}},
+                    ]
                 }
             ],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 1500,
+                "responseMimeType": "application/json",
+            },
         },
         timeout=90,
     )
@@ -363,7 +355,8 @@ def call_anthropic(image_b64: str, prompt: str) -> dict:
         message = data.get("error", {}).get("message", response.text)
         raise RuntimeError(f"AI service returned an error: {message}")
 
-    text_blocks = [block.get("text", "") for block in data.get("content", []) if block.get("type") == "text"]
+    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    text_blocks = [part.get("text", "") for part in parts]
     raw = "\n".join(text_blocks).strip()
     start, end = raw.find("{"), raw.rfind("}")
     if start == -1 or end == -1:
@@ -448,7 +441,7 @@ def visual_inspection() -> None:
         if st.button("Run AI inspection", use_container_width=True):
             with st.spinner("Inspecting against SOP..."):
                 try:
-                    parsed = call_anthropic(image_b64, build_prompt(product_name, product))
+                    parsed = call_gemini(image_b64, build_prompt(product_name, product))
                     render_result(product_name, product, parsed, city, image)
                 except Exception as exc:
                     st.error(str(exc))
